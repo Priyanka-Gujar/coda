@@ -1,8 +1,10 @@
 import asyncio
 import logging
 
+import numpy as np
 import torch
 from faster_whisper import WhisperModel
+from scipy.io import wavfile
 
 from . import ChunkedTranscriber
 from .finetuned_whisper import FINETUNED_LANGUAGES, FINETUNED_MODELS, \
@@ -97,8 +99,18 @@ class FasterWhisperTranscriber(ChunkedTranscriber):
     def _sync_transcribe(self, file_path: str, language: str, task: str):
         """Synchronous transcription returning a whisper-compatible dict."""
         language, _ = decode_options(self.model_size, language)
+        # Read the WAV here and pass samples: faster-whisper's own file
+        # decoding calls av.open() with a metadata_errors argument that av 19
+        # (pinned in mac/requirements.lock) no longer accepts
+        rate, audio = wavfile.read(file_path)
+        expected = self.model.feature_extractor.sampling_rate
+        if rate != expected:
+            raise ValueError(f"faster-whisper needs {expected} Hz audio, "
+                             f"got {rate} Hz")
+        if audio.dtype == np.int16:
+            audio = audio / 32768.0
         segments, _info = self.model.transcribe(
-            file_path,
+            audio.astype(np.float32),
             language=language,
             task=task,
             vad_filter=self.vad_filter,

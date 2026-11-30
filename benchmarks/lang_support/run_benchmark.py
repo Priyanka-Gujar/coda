@@ -19,6 +19,10 @@ LANGUAGES = {"bn": "languages.bn", "pt_br": "languages.pt_br",
 ATTEMPTS = 4
 RETRY_WAIT = 5
 
+# Results are written to and rescored from RESULTS_DIR/<language>. A caller
+# may point this elsewhere to keep a separate study's results apart.
+RESULTS_DIR = Path(__file__).parent / "results"
+
 
 def transcribe_clip(transcribe, path):
     """Return (text, seconds) for one clip, retrying transient empty results.
@@ -87,8 +91,13 @@ def means(clips):
             sum(clip["cer"] for clip in scored) / len(scored), len(scored))
 
 
-def run(language, registry, engines=None, *, strip_accents=False, **options):
-    """Run selected engines and write results under results/<language>."""
+def run(language, registry, engines=None, *, strip_accents=False,
+        recording_sets=None, **options):
+    """Run selected engines and write results under RESULTS_DIR/<language>.
+
+    recording_sets limits a dataset recorded more than once (Bengali) to the
+    named sets; by default every set is run.
+    """
     adapter = load_adapter(language)
 
     selected = engines or list(registry)
@@ -99,11 +108,11 @@ def run(language, registry, engines=None, *, strip_accents=False, **options):
     def normalize(text):
         return adapter.normalize(text, strip_accents)
 
-    samples = load_samples(language)
+    samples = load_samples(language, recording_sets=recording_sets)
     durations = {s.audio_path: clip_duration(s.audio_path) for s in samples}
     host = hardware()
     compute_type = options.get("compute_type")
-    output_dir = Path(__file__).parent / "results" / language
+    output_dir = RESULTS_DIR / language
     output_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Hardware: {host['chip']} {host['ram_gb']}GB  language={language}  "
@@ -166,7 +175,8 @@ def run(language, registry, engines=None, *, strip_accents=False, **options):
         path.write_text(json.dumps(
             {"engine": name, "language": language, "hardware": host,
              "compute_type": compute_type, "strip_accents": strip_accents,
-             "load_sec": load_sec, "failed": failed, "clips": clips},
+             "recording_sets": recording_sets, "load_sec": load_sec,
+             "failed": failed, "clips": clips},
             ensure_ascii=False, indent=2) + "\n")
         print(f"  transcripts -> {path}", flush=True)
 
@@ -190,12 +200,18 @@ def summary(clips):
 def rescore(language):
     """Rescore saved transcripts in place against the current references."""
     adapter = load_adapter(language)
-    samples = {(s.case_id, s.recording_set): s
-               for s in load_samples(language)}
-    for path in sorted((Path(__file__).parent / "results" / language)
+    # Each result is rescored against the recording sets it was run on
+    loaded = {}
+    for path in sorted((RESULTS_DIR / language)
                        .glob("transcripts_*.json")):
         result = json.loads(path.read_text())
         strip_accents = result.get("strip_accents", False)
+        sets = result.get("recording_sets")
+        key = tuple(sets) if sets is not None else None
+        if key not in loaded:
+            loaded[key] = {(s.case_id, s.recording_set): s
+                           for s in load_samples(language, recording_sets=sets)}
+        samples = loaded[key]
         for clip in result["clips"]:
             sample = samples[clip["case_id"], clip.get("recording_set", "")]
             if sample.reference is None:
@@ -218,6 +234,11 @@ def build_parser(description=None):
                         help="engine names to run (default: all)")
     parser.add_argument("--strip-accents", action="store_true",
                         help="ignore diacritics when scoring")
+    parser.add_argument("--recording-set", action="append",
+                        dest="recording_sets",
+                        help="run only this recording set of a dataset "
+                             "recorded more than once, e.g. set1 for bn "
+                             "(repeatable; default: every set)")
     parser.add_argument("--device", default="cpu",
                         help="torch device for openai-whisper")
     parser.add_argument("--fw-device", default="cpu",
@@ -235,7 +256,8 @@ def main_for(language, build_engines):
     args.language = importlib.import_module(LANGUAGES[language]).ASR_LANGUAGE
     return run(language, build_engines(args), args.engines or None,
                strip_accents=args.strip_accents, device=args.device,
-               fw_device=args.fw_device, compute_type=args.compute_type)
+               fw_device=args.fw_device, compute_type=args.compute_type,
+               recording_sets=args.recording_sets)
 
 
 RUNNERS = {"bn": "bn_asr_bench", "pt_br": "pt_br_asr_bench",
@@ -256,7 +278,8 @@ def main():
     args.language = importlib.import_module(LANGUAGES[language]).ASR_LANGUAGE
     return run(language, build_engines(args), args.engines or None,
                strip_accents=args.strip_accents, device=args.device,
-               fw_device=args.fw_device, compute_type=args.compute_type)
+               fw_device=args.fw_device, compute_type=args.compute_type,
+               recording_sets=args.recording_sets)
 
 
 if __name__ == "__main__":

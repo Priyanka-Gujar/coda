@@ -3,3 +3,5 @@
 data/*/audio/
 data/*/originals/
 results/
+# Audio bundle for another machine, made by pack_wlk_data.sh
+wlk_bench_audio.zip

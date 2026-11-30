@@ -6,11 +6,11 @@ reporting and dataset loading are shared, see run_benchmark and languages.bn.
 Run with no args for all engines, or pass engine names.
 """
 import os
-import subprocess
 
 import numpy as np
 
 from coda.config import settings
+from engines import load_audio, make_faster_whisper
 from run_benchmark import main_for
 
 # Initialize shared configuration before model libraries read environment variables.
@@ -22,15 +22,6 @@ os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 def _device():
     import torch
     return "mps" if torch.backends.mps.is_available() else "cpu"
-
-
-def load_audio(path, sr=16000):
-    """Decode any format to mono float32 at sr via ffmpeg (avoids soundfile/m4a
-    and torchcodec issues in the transformers pipeline)."""
-    out = subprocess.run(
-        ["ffmpeg", "-nostdin", "-i", str(path), "-f", "f32le", "-ac", "1",
-         "-ar", str(sr), "-"], capture_output=True, check=True).stdout
-    return np.frombuffer(out, dtype=np.float32).copy()
 
 
 def make_whisper(repo, base_config_repo=None):
@@ -113,7 +104,7 @@ def make_bst(size):
 def make_mlx(repo):
     import mlx_whisper
     return lambda path: mlx_whisper.transcribe(
-        path, path_or_hf_repo=repo, language="bn")["text"]
+        load_audio(path), path_or_hf_repo=repo, language="bn")["text"]
 
 def make_speechmatics(model="enhanced"):
     """Build a run(path) -> str closure using the SpeechmaticsTranscriber
@@ -165,8 +156,18 @@ ENGINES = {
 }
 
 
+# Stock Whisper sizes on faster-whisper, the whisper-livekit backend's default,
+# for a full-file result from the weights it streams with
+FASTER_WHISPER_SIZES = ("small", "large-v3")
+
+
 def build_engines(args):
-    return ENGINES
+    engines = dict(ENGINES)
+    for size in FASTER_WHISPER_SIZES:
+        engines[f"faster-whisper-{size}"] = \
+            lambda size=size: make_faster_whisper(
+                size, args.language, args.fw_device, args.compute_type)
+    return engines
 
 
 def main():

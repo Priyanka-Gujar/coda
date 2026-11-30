@@ -1,0 +1,97 @@
+# Runs for the WLK streaming benchmark suite, read by run_wlk_suite.py.
+#
+# One run per line: <language> <mode> <model> [extra wlk_stream_bench options]
+#   mode full-file  the language runner's engine on whole files (the baseline)
+#   mode wlk        streamed at real time through the whisper-livekit backend
+#   mode chunked    streamed at real time through the app's chunked backend
+# Full-file names are the runners' engine names; wlk and chunked names are
+# WhisperLiveKitTranscriber model names. Blank lines and # comments are ignored.
+#
+# Options, see wlk_stream_bench.py --help:
+#   --wlk-backend mlx-whisper   Whisper on the Apple GPU, as the sites run it
+#   --wlk-settings upstream     WLK's defaults, as the app runs it
+#   --wlk-settings ours         confidence_validation on, buffer_trimming_sec 8
+#   --device cpu|mps            torch device of full-file PyTorch engines and
+#                               of the streamed CTC models (a full-file run on
+#                               mps is saved as <engine>-mps)
+#   --recording-set set1        Bengali recording set 1, the one available
+#
+# Runs go in priority order: full-file baselines, then streaming with the app's
+# settings, then streaming with ours, so a run cut short keeps the app's case.
+# Whisper models run on MLX, as at the sites; the faster-whisper full-file runs
+# are kept for comparison and as the baseline of the chunked runs, which use
+# faster-whisper. Bengali runs only indic-conformer: stock Whisper can't
+# transcribe Bengali (WER ~1.0, wrong scripts and loops) and the sites don't
+# use it for Bengali.
+
+# ---- Pass 1: full-file baselines -------------------------------------------
+
+# Brazilian Portuguese: the app's default size, the most accurate size, and the
+# sites' model (turbo)
+pt_br full-file mlx-whisper-small
+pt_br full-file mlx-whisper-large-v3
+pt_br full-file mlx-whisper-large-v3-turbo
+pt_br full-file faster-whisper-small
+pt_br full-file faster-whisper-large-v3
+pt_br full-file faster-whisper-large-v3-turbo
+
+# Bengali: indic-conformer runs on ONNX Runtime, so there is no mps variant
+bn full-file indic-conformer            --recording-set set1
+
+# Tsonga: the app's fine-tune, and MMS as the non-Whisper alternative
+ts full-file anv-tso-turbo-mlx
+ts full-file anv-tso-turbo-ct2
+ts full-file mms-1b-all                 --device cpu
+ts full-file mms-1b-all                 --device mps
+
+# Zulu: the app's fine-tune, MMS, and the w2v-BERT CTC fine-tune
+zu full-file anv-zul-turbo-mlx
+zu full-file anv-zul-turbo-ct2
+zu full-file mms-1b-all                 --device cpu
+zu full-file mms-1b-all                 --device mps
+zu full-file w2v-bert-zulu              --device cpu
+zu full-file w2v-bert-zulu              --device mps
+
+# Sesotho: the app's fine-tune, and small fine-tunes that might keep up live
+st full-file anv-sot-turbo-mlx
+st full-file anv-sot-turbo-ct2
+st full-file anv-sot-small              --device cpu
+st full-file anv-sot-small              --device mps
+st full-file misterkissi-sesotho-small  --device cpu
+st full-file misterkissi-sesotho-small  --device mps
+st full-file toadoum-sesotho-small      --device cpu
+st full-file toadoum-sesotho-small      --device mps
+
+# ---- Pass 2: streaming at real time, upstream WLK settings (the app's) -----
+
+pt_br wlk     small            --wlk-backend mlx-whisper --wlk-settings upstream
+pt_br wlk     large-v3         --wlk-backend mlx-whisper --wlk-settings upstream
+pt_br wlk     large-v3-turbo   --wlk-backend mlx-whisper --wlk-settings upstream
+
+# Bengali: the chunked path is the sites' setup, WLK streaming is ours
+bn    chunked indic-conformer  --recording-set set1
+bn    wlk     indic-conformer  --recording-set set1 --wlk-settings upstream
+
+ts    wlk     anv-tso-turbo    --wlk-backend mlx-whisper --wlk-settings upstream
+ts    chunked anv-tso-turbo
+
+zu    wlk     anv-zul-turbo    --wlk-backend mlx-whisper --wlk-settings upstream
+zu    wlk     w2v-bert-zulu    --device cpu --wlk-settings upstream
+zu    wlk     w2v-bert-zulu    --device mps --wlk-settings upstream
+zu    chunked anv-zul-turbo
+
+st    wlk     anv-sot-turbo    --wlk-backend mlx-whisper --wlk-settings upstream
+st    chunked anv-sot-turbo
+
+# ---- Pass 3: the same WLK runs with our settings ---------------------------
+# Chunked runs have no WLK settings, so they aren't repeated
+
+pt_br wlk     small            --wlk-backend mlx-whisper --wlk-settings ours
+pt_br wlk     large-v3         --wlk-backend mlx-whisper --wlk-settings ours
+pt_br wlk     large-v3-turbo   --wlk-backend mlx-whisper --wlk-settings ours
+bn    wlk     indic-conformer  --recording-set set1 --wlk-settings ours
+ts    wlk     anv-tso-turbo    --wlk-backend mlx-whisper --wlk-settings ours
+zu    wlk     anv-zul-turbo    --wlk-backend mlx-whisper --wlk-settings ours
+zu    wlk     w2v-bert-zulu    --device cpu --wlk-settings ours
+zu    wlk     w2v-bert-zulu    --device mps --wlk-settings ours
+st    wlk     anv-sot-turbo    --wlk-backend mlx-whisper --wlk-settings ours

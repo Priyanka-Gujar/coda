@@ -66,7 +66,7 @@ def make_whisper(size, language, device):
 
     def transcribe(path):
         return model.transcribe(
-            str(path), language=language, fp16=(device != "cpu")
+            load_audio(path), language=language, fp16=(device != "cpu")
         )["text"]
 
     return transcribe
@@ -82,13 +82,71 @@ def make_faster_whisper(size, language, device, compute_type,
 
     model = WhisperModel(size, device=device, compute_type=compute_type)
 
+    # Decoded with ffmpeg rather than faster-whisper's own PyAV decoding,
+    # which passes av.open() a metadata_errors argument the av version in
+    # mac/requirements.lock (19) no longer takes. Still inside the timed call.
     def transcribe(path):
         segments, _ = model.transcribe(
-            str(path), language=language,
+            load_audio(path), language=language,
             condition_on_previous_text=condition_on_previous_text)
         return " ".join(segment.text for segment in segments)
 
     return transcribe
+
+
+def make_finetuned_ct2(name, app_language, device, compute_type):
+    """Build a run(path) -> str closure over one of the app's CT2 fine-tunes.
+
+    Loads the same pinned CTranslate2 checkpoint, decode language token and
+    conditioning as the app's faster-whisper and whisper-livekit backends
+    (coda.dialogue.finetuned_whisper), so a full-file result is directly
+    comparable with a streamed one. app_language is the dialogue.language
+    code, e.g. "ts".
+    """
+    from coda.dialogue.finetuned_whisper import decode_options, get_model_path
+
+    language, condition = decode_options(name, app_language)
+    return make_faster_whisper(get_model_path(name), language, device,
+                               compute_type,
+                               condition_on_previous_text=condition)
+
+
+def make_mlx_whisper(model, language, condition_on_previous_text=True):
+    """Build a run(path) -> str closure over an MLX Whisper build.
+
+    model is a Whisper size, resolved to the MLX weights WhisperLiveKit's
+    mlx-whisper backend loads for that size, or a local MLX checkpoint
+    directory. Decodes in float16, as that backend does.
+    """
+    import mlx.core as mx
+    import mlx_whisper
+    from mlx_whisper.transcribe import ModelHolder
+    from whisperlivekit.model_mapping import MLX_MODEL_MAPPING
+
+    repo = MLX_MODEL_MAPPING.get(model, model)
+    # Load now, as the other engines do, so the first clip's time excludes it
+    ModelHolder.get_model(repo, mx.float16)
+
+    def transcribe(path):
+        return mlx_whisper.transcribe(
+            load_audio(path), path_or_hf_repo=repo, language=language,
+            condition_on_previous_text=condition_on_previous_text)["text"]
+
+    return transcribe
+
+
+def make_finetuned_mlx(name, app_language):
+    """Build a run(path) -> str closure over one of the app's MLX fine-tunes.
+
+    The MLX counterpart of make_finetuned_ct2: the same pinned checkpoint,
+    decode language token and conditioning as the app's whisper-livekit
+    backend on mlx-whisper.
+    """
+    from coda.dialogue.finetuned_whisper import decode_options, get_model_path
+
+    language, condition = decode_options(name, app_language)
+    return make_mlx_whisper(get_model_path(name, mlx=True), language,
+                            condition_on_previous_text=condition)
 
 
 def write_wav(path, audio):

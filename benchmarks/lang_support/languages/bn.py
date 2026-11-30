@@ -50,9 +50,17 @@ RECORDING_SETS = {
 }
 
 
-def load_samples(directory):
+def load_samples(directory, recording_sets=None):
+    """Load the named recording sets, by default all of them."""
+    names = list(RECORDING_SETS) if recording_sets is None \
+        else list(recording_sets)
+    unknown = [name for name in names if name not in RECORDING_SETS]
+    if unknown:
+        raise ValueError(f"Unknown Bengali recording sets {unknown}; "
+                         f"choose from {list(RECORDING_SETS)}")
     samples = []
-    for name, (references, identify) in RECORDING_SETS.items():
+    for name in names:
+        references, identify = RECORDING_SETS[name]
         references = read_references(
             directory / "references" / references, ("bn_narrative",))
         samples += match_recordings(directory / "audio" / name, references,

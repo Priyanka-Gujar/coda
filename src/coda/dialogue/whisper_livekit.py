@@ -18,9 +18,54 @@ from .util import get_whisper_languages
 # Model size used when none is supplied (matches the other backends).
 DEFAULT_MODEL_SIZE = "small"
 
+# Not Whisper models: CTC models streamed under LocalAgreement, by model name
+# to their ASR class in ctc_livekit
+CTC_MODELS = {"indic-conformer": "IndicConformerASR",
+              "w2v-bert-zulu": "W2VBertZuluASR"}
+
 logger = logging.getLogger(__name__)
 # SimulStreaming logs its decoding context, which is transcript text
 logging.getLogger("whisperlivekit.simul_whisper").setLevel(logging.WARNING)
+
+
+@contextlib.contextmanager
+def _ctc_backend(model):
+    """Make WLK's TranscriptionEngine build the CTC ASR for `model`.
+
+    TranscriptionEngine builds its LocalAgreement ASR with backend_factory,
+    which only knows Whisper backends. While this is active, the factory builds
+    the model's ctc_livekit class and sets on it what backend_factory sets on a
+    Whisper backend, so the engine and policy treat it the same way.
+    """
+    import whisperlivekit.core as core
+    from whisperlivekit.local_agreement.whisper_online import create_tokenizer
+    from whisperlivekit.warmup import warmup_asr
+
+    from . import ctc_livekit
+
+    asr_class = getattr(ctc_livekit, CTC_MODELS[model])
+
+    def factory(*, lan, direct_english_translation, buffer_trimming,
+                buffer_trimming_sec, confidence_validation, warmup_file=None,
+                **_):
+        if direct_english_translation:
+            raise ValueError(f"{model} can't translate to English")
+        asr = asr_class(lan=lan)
+        warmup_asr(asr, warmup_file)
+        asr.confidence_validation = confidence_validation
+        asr.tokenizer = create_tokenizer(lan) \
+            if buffer_trimming == "sentence" else None
+        asr.buffer_trimming = buffer_trimming
+        asr.buffer_trimming_sec = buffer_trimming_sec
+        asr.backend_choice = model
+        return asr
+
+    original = core.backend_factory
+    core.backend_factory = factory
+    try:
+        yield
+    finally:
+        core.backend_factory = original
 
 
 def _events_from_response(msg: dict, state: dict):
@@ -217,7 +262,7 @@ class WhisperLiveKitTranscriber(StreamingTranscriber):
     """
     MODELS = ("tiny", "base", "small", "medium",
               "large", "large-v2", "large-v3", "large-v3-turbo",
-              *FINETUNED_MODELS)
+              *FINETUNED_MODELS, *CTC_MODELS)
     DEFAULT_MODEL = DEFAULT_MODEL_SIZE
     LANGUAGES = {**get_whisper_languages(), **FINETUNED_LANGUAGES}
     LANGUAGE_AT_BUILD = True
@@ -234,7 +279,16 @@ class WhisperLiveKitTranscriber(StreamingTranscriber):
         # ignores the per-stream language argument
         lan, condition = decode_options(
             model_size, language or settings.dialogue.language)
-        if model_size in FINETUNED_MODELS:
+        backend = wlk.backend
+        builder = contextlib.nullcontext()
+        if model_size in CTC_MODELS:
+            if wlk.policy != "localagreement":
+                raise ValueError(f"{model_size} streams only under the "
+                                 "localagreement policy")
+            backend = model_size
+            builder = _ctc_backend(model_size)
+            model = {"model_size": model_size}
+        elif model_size in FINETUNED_MODELS:
             mlx = wlk.backend == "mlx-whisper"
             model = {"model_dir": get_model_path(model_size, mlx=mlx)}
         else:
@@ -243,13 +297,14 @@ class WhisperLiveKitTranscriber(StreamingTranscriber):
         # constructions, so building for another model or language needs a
         # reset. Streams already running keep the engine they were given.
         TranscriptionEngine.reset()
-        self._engine = TranscriptionEngine(
-            **model,
-            lan=lan,
-            backend=wlk.backend,
-            backend_policy=wlk.policy,
-            pcm_input=True,
-        )
+        with builder:
+            self._engine = TranscriptionEngine(
+                **model,
+                lan=lan,
+                backend=backend,
+                backend_policy=wlk.policy,
+                pcm_input=True,
+            )
         if not condition and wlk.policy == "localagreement":
             _disable_text_conditioning(self._engine.asr)
         if wlk.policy == "localagreement":

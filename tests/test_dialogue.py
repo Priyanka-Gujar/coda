@@ -320,3 +320,79 @@ def test_whisper_dtw_runs_in_one_thread_at_a_time(monkeypatch):
     with ThreadPoolExecutor(4) as pool:
         assert list(pool.map(timing.dtw_cpu, range(8))) == list(range(8))
     assert most[0] == 1
+
+
+def test_ctc_models_selectable_for_whisper_livekit():
+    for model in ("indic-conformer", "w2v-bert-zulu"):
+        assert model in WhisperLiveKitTranscriber.MODELS
+
+
+def test_ctc_segment_ends_only_at_pauses():
+    from coda.dialogue.ctc_livekit import IndicConformerASR
+    asr = object.__new__(IndicConformerASR)  # no model needed
+    words = [("a", 0.0, 0.4), ("b", 0.48, 0.8), ("c", 1.04, 1.3),
+             ("d", 1.38, 1.6)]
+    # Only the 0.24 s gap reaches PAUSE_SEC (0.2); the last end is kept
+    assert asr.segments_end_ts(words) == [0.8, 1.6]
+    assert asr.segments_end_ts([]) == []
+
+
+def test_ctc_tokens_fill_missing_start():
+    from coda.dialogue.ctc_livekit import IndicConformerASR
+    asr = object.__new__(IndicConformerASR)
+    tokens = asr.ts_words([("ab", None, 0.4), ("cd", 0.5, 0.9)])
+    assert [(t.start, t.end, t.text) for t in tokens] == \
+        [(0.0, 0.4, " ab"), (0.5, 0.9, " cd")]
+    assert all(t.probability is None for t in tokens)
+    assert asr.sep == ""
+
+
+def test_ctc_short_buffer_decodes_to_no_words():
+    from coda.dialogue.ctc_livekit import W2VBertZuluASR
+
+    class _NoDecode(W2VBertZuluASR):
+        def _decode(self, audio):
+            raise AssertionError("short buffers must not reach the model")
+
+    asr = object.__new__(_NoDecode)
+    audio = np.zeros(W2VBertZuluASR.MIN_SAMPLES - 1, dtype=np.float32)
+    assert asr.transcribe(audio) == []
+
+
+def test_ctc_models_reject_unsupported_languages():
+    from coda.dialogue.ctc_livekit import IndicConformerASR, W2VBertZuluASR
+    # Checked before the model loads
+    with pytest.raises(ValueError):
+        IndicConformerASR("pt")
+    with pytest.raises(ValueError):
+        W2VBertZuluASR("bn")
+
+
+def test_w2v_bert_converts_frame_offsets_to_seconds():
+    import torch
+    from coda.dialogue.ctc_livekit import W2VBertZuluASR
+
+    class _Inputs(dict):
+        def to(self, device):
+            return self
+
+    asr = object.__new__(W2VBertZuluASR)
+    asr.device = "cpu"
+    tokenizer = SimpleNamespace(
+        decode=lambda ids, output_word_offsets: SimpleNamespace(
+            word_offsets=[{"word": "yami", "start_offset": 10,
+                           "end_offset": 20}]))
+    asr.processor = _FakeProcessor(tokenizer, _Inputs)
+    # 50 output frames for one second of audio: 20 ms per frame
+    asr.model = lambda **_: SimpleNamespace(logits=torch.zeros(1, 50, 4))
+    words = asr.transcribe(np.zeros(16000, dtype=np.float32))
+    assert words == [("yami", pytest.approx(0.2), pytest.approx(0.4))]
+
+
+class _FakeProcessor:
+    def __init__(self, tokenizer, inputs_class):
+        self.tokenizer = tokenizer
+        self._inputs = inputs_class
+
+    def __call__(self, audio, sampling_rate, return_tensors):
+        return self._inputs()

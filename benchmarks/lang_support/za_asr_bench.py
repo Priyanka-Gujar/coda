@@ -8,8 +8,8 @@ with stock Whisper as an untuned baseline. Run through run_benchmark with
 """
 import os
 
-from engines import make_faster_whisper, make_hf_ctc, make_hf_whisper, \
-    make_mms, make_omniasr
+from engines import make_faster_whisper, make_finetuned_ct2, \
+    make_finetuned_mlx, make_hf_ctc, make_hf_whisper, make_mms, make_omniasr
 
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 
@@ -65,6 +65,9 @@ CTC_FINETUNES = {
     "sot": {},
 }
 
+# ISO 639-3 to the app's fine-tune name and dialogue.language code
+APP_FINETUNES = {"zul": ("anv-zul-turbo", "zu"), "sot": ("anv-sot-turbo", "st")}
+
 # Stock Whisper has neither language, so these show the untuned baseline
 STOCK_WHISPER = ("small", "large-v3-turbo", "large-v3")
 
@@ -85,6 +88,15 @@ def build_engines(args):
     # Whisper has no token for either language, so these decode on auto-detection
     engines[f"anv-{language}-turbo"] = \
         lambda: make_hf_whisper(ANV_REPOS[language], args.device)
+    # The app's CTranslate2 build of the same fine-tune, decoded as the app's
+    # faster-whisper and whisper-livekit backends decode it
+    app_model, app_language = APP_FINETUNES[language]
+    engines[f"{app_model}-ct2"] = \
+        lambda: make_finetuned_ct2(app_model, app_language, args.fw_device,
+                                   args.compute_type)
+    # Its MLX build, as the whisper-livekit backend decodes it on mlx-whisper
+    engines[f"{app_model}-mlx"] = \
+        lambda: make_finetuned_mlx(app_model, app_language)
     engines["anv-multilingual-turbo"] = \
         lambda: make_hf_whisper(ANV_MULTILINGUAL, args.device,
                                 processor_repo=ANV_BASE)

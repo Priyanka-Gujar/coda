@@ -9,8 +9,8 @@ environment.
 """
 import os
 
-from engines import make_faster_whisper, make_hf_whisper, make_mms, \
-    make_omniasr
+from engines import make_faster_whisper, make_finetuned_ct2, \
+    make_finetuned_mlx, make_hf_whisper, make_mms, make_omniasr
 from run_benchmark import main_for
 
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
@@ -45,6 +45,14 @@ def build_engines(args):
     # Whisper has no Tsonga token, so these three decode on auto-detection
     engines["anv-tso-turbo"] = \
         lambda: make_hf_whisper(ANV_TSO, args.device)
+    # The app's CTranslate2 build of the same fine-tune, decoded as the app's
+    # faster-whisper and whisper-livekit backends decode it
+    engines["anv-tso-turbo-ct2"] = \
+        lambda: make_finetuned_ct2("anv-tso-turbo", "ts", args.fw_device,
+                                   args.compute_type)
+    # Its MLX build, as the whisper-livekit backend decodes it on mlx-whisper
+    engines["anv-tso-turbo-mlx"] = \
+        lambda: make_finetuned_mlx("anv-tso-turbo", "ts")
     engines["anv-multilingual-turbo"] = \
         lambda: make_hf_whisper(ANV_MULTILINGUAL, args.device,
                                 processor_repo=ANV_BASE)

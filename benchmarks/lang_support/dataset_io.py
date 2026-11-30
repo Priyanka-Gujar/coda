@@ -61,8 +61,12 @@ def match_recordings(audio_dir, references, identify, recording_set=""):
     return [samples[k] for k in sorted(samples)]
 
 
-def load_samples(language, data_dir=None):
-    """Load a dataset identified by its BCP 47 language tag."""
+def load_samples(language, data_dir=None, recording_sets=None):
+    """Load a dataset identified by its BCP 47 language tag.
+
+    recording_sets names the recording sets to load, for a dataset recorded
+    more than once (Bengali); by default every set is loaded.
+    """
     from languages import bn, pt_br, st, syl, ts, zu
 
     loaders = {"bn": bn.load_samples, "pt_br": pt_br.load_samples,
@@ -71,7 +75,11 @@ def load_samples(language, data_dir=None):
     if language not in loaders:
         raise ValueError(f"Unknown dataset language {language!r}; choose {list(loaders)}")
     data_dir = Path(data_dir) if data_dir is not None else Path(__file__).parent / "data"
-    return loaders[language](data_dir / language)
+    if recording_sets is None:
+        return loaders[language](data_dir / language)
+    if language != "bn":
+        raise ValueError(f"Only bn has recording sets, not {language!r}")
+    return loaders[language](data_dir / language, recording_sets)
 
 
 def clip_duration(path):
